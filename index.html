@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>webdesk</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="login">
+  <form id="lf" autocomplete="on" novalidate>
+    <h1>webdesk</h1>
+    <div id="host"></div>
+    <input id="user" name="username" autocomplete="username" value="webdesk" hidden>
+    <input id="o_srv" placeholder="Сервер: IP:порт (например 10.0.0.5:8443)" list="srvlist" spellcheck="false" autocomplete="off">
+    <datalist id="srvlist"></datalist>
+    <input id="o_name" placeholder="Твоё имя (видно другим подключённым)" maxlength="40" autocomplete="nickname">
+    <input id="pw" type="password" placeholder="Пароль" autocomplete="current-password" autofocus>
+    <label class="ck"><input id="o_rem" type="checkbox"> Запомнить на этом устройстве (хранится ключ, не пароль)</label>
+    <button id="forget" type="button" class="link hid">Забыть сохранённый пароль</button>
+    <details id="opts">
+      <summary>Настройки канала</summary>
+      <label>Параллельных WebSocket <select id="o_lanes"></select></label>
+      <label>Потолок, кбит/с (0 — авто) <input id="o_maxk" type="number" min="0" step="50"></label>
+      <label>Стартовая оценка канала, кбит/с <input id="o_startk" type="number" min="30" step="10"></label>
+      <label>Макс. кадров/с <input id="o_maxf" type="number" min="1" max="60"></label>
+      <label>Доводка статичного экрана
+        <select id="o_minq">
+          <option value="8">максимальная</option>
+          <option value="12">высокая</option>
+          <option value="16">средняя</option>
+          <option value="24">экономная</option>
+          <option value="63">без доводки</option>
+        </select>
+      </label>
+      <label class="ck"><input id="o_i444" type="checkbox"> 4:4:4 — чётче цветной текст (+трафик)</label>
+      <label class="ck"><input id="o_clip" type="checkbox"> Общий буфер обмена</label>
+    </details>
+    <button id="go">Подключиться</button>
+    <div id="lerr"></div>
+  </form>
+</div>
+
+<div id="bar" class="hid">
+  <span id="st">—</span>
+  <span class="sp"></span>
+  <button id="b_users" title="Кто подключён">👥 1</button>
+  <button id="b_files" title="Файлы хоста: просмотр, редактор, закачка и скачивание">📁</button>
+  <button id="b_edit" title="Редактор (открытые вкладки)" class="hid">📝</button>
+  <button id="b_fs" title="Полный экран (перехват Win, Alt+Tab)">⛶</button>
+  <button id="b_fit" title="Вписать / 1:1">1:1</button>
+  <select id="b_res" title="Разрешение экрана хоста"></select>
+  <button id="b_win" title="Клавиша Win">⊞</button>
+  <button id="b_cad" title="Ctrl+Shift+Esc (диспетчер задач)">⌃⇧⎋</button>
+  <button id="b_key" title="Запросить ключевой кадр">↻</button>
+  <button id="b_clip" title="Буфер обмена хоста ещё не скопирован — нажми" class="hid">📋</button>
+  <button id="b_opt" title="Настройки канала">⚙</button>
+  <button id="b_off" title="Отключиться">✕</button>
+</div>
+<div id="live" class="hid">
+  <label>кбит/с <input id="l_maxk" type="number" min="0" step="50"></label>
+  <label>к/с <input id="l_maxf" type="number" min="1" max="60"></label>
+  <label>доводка <select id="l_minq">
+    <option value="8">макс</option><option value="12">высокая</option><option value="16">средняя</option>
+    <option value="24">экономная</option><option value="63">нет</option></select></label>
+  <label class="ck"><input id="l_i444" type="checkbox"> 4:4:4</label>
+</div>
+<div id="users" class="panel hid"></div>
+<div id="files" class="panel hid"></div>
+<div id="editor" class="hid"></div>
+<div id="msg" class="hid"></div>
+<div id="wrap"><canvas id="cv" tabindex="-1"></canvas><video id="vv" class="hid" muted playsinline disablepictureinpicture tabindex="-1"></video></div>
+<textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+<script src="app.js"></script>
+<script src="tools.js"></script>
+</body>
+</html>
