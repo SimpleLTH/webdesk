@@ -108,74 +108,302 @@ function pparent(p) {
 }
 const pname = p => p.replace(/\\+$/, '').split('\\').pop();
 
-// ---------- браузер файлов ----------
-const F = { path: cfg.filesPath || '', items: [], roots: null, sort: { k: 'n', asc: true }, sel: new Set(), filter: '', hidden: false, last: -1 };
+// ---------- файловый менеджер: слева — этот компьютер (File System Access API), справа — хост ----------
+// Обе панели устроены одинаково: список, выделение, сортировка, фильтр, клавиши; Tab — на другую панель.
+// Копирование — кнопками «На хост ➡» / «⬅ Скачать» или перетаскиванием строк между панелями.
+// Папку компьютера выбирают один раз: её handle лежит в IndexedDB, при следующем открытии браузер спросит
+// разрешение (Chrome предлагает «Разрешать при каждом посещении»). Выше выбранной папки браузер не пускает.
+const QS = new URLSearchParams(location.search);
+const useOPFS = QS.has('opfs');  // отладка: «папка компьютера» = хранилище сайта (OPFS) — без системного диалога
+const canLocal = !QS.has('nofsa') && (!!window.showDirectoryPicker || (useOPFS && !!(navigator.storage && navigator.storage.getDirectory)));
+const mkPane = (id, side) => ({ id, side, items: [], sel: new Set(), last: -1, sort: { k: 'n', asc: true }, filter: '', hidden: false, view: [] });
+const F = Object.assign(mkPane('f', 'host'), { path: cfg.filesPath || '', roots: null });
+const LC = Object.assign(mkPane('l', 'local'), { root: null, stack: [], recent: [], need: null, inited: false });
+let FA = F, dragSrc = null;
+const other = P => P === F ? LC : F;
 function buildFiles() {
   const box = $('files');
   if (box.dataset.built) return;
   box.dataset.built = '1';
   const btn = (t, title, fn, cls = '') => el('button', { title, onclick: fn, class: cls }, t);
+  const filt = P => el('input', { id: P.id + '_filter', class: 'filter', placeholder: 'фильтр', oninput: e => { P.filter = e.target.value.toLowerCase(); paneRender(P); } });
   box.append(
-    el('div', { class: 'ph' },
-      btn('↑', 'Вверх (Backspace)', () => go(pparent(F.path))),
-      btn('⟳', 'Обновить (F5)', () => go(F.path)),
-      el('input', { id: 'f_path', class: 'path', spellcheck: 'false', onkeydown: e => { if (e.key === 'Enter') go($('f_path').value.trim()); } }),
-      el('select', { id: 'f_places', title: 'Диски и папки', onchange: e => { if (e.target.value) go(e.target.value); e.target.value = ''; } }),
-      el('input', { id: 'f_filter', class: 'filter', placeholder: 'фильтр', oninput: e => { F.filter = e.target.value.toLowerCase(); renderList(); } }),
+    el('div', { class: 'ph' }, el('b', {}, 'Файлы'),
+      el('span', { class: 'ftabs' },
+        el('button', { id: 'ft_l', onclick: () => setActive(LC, true) }, '💻 Компьютер'),
+        el('button', { id: 'ft_f', onclick: () => setActive(F, true) }, '🖥 Хост')),
       btn('✕', 'Закрыть', () => panelOpen('files', false), 'x')),
-    el('div', { class: 'tb' },
-      btn('Открыть', 'Открыть папку / файл в редакторе (Enter)', () => openSel()),
-      btn('⬇ Скачать', hasFSA ? 'Скачать прямо в файл/папку на диске (File System Access API)' : 'Скачать (по http — обычной загрузкой браузера)', () => downloadSel()),
-      btn('⬆ Файлы', 'Закачать файлы в эту папку (или перетащи их сюда)', () => pickUpload(false)),
-      btn('⬆ Папку', 'Закачать папку целиком', () => pickUpload(true)),
-      btn('+ Папка', 'Новая папка', () => newItem(true)),
-      btn('+ Файл', 'Новый текстовый файл', () => newItem(false)),
-      btn('Переименовать', 'F2', () => renameSel()),
-      btn('В корзину', 'Delete — удалить в корзину Windows', () => deleteSel(), 'danger'),
-      el('label', { class: 'ck' }, el('input', { type: 'checkbox', onchange: e => { F.hidden = e.target.checked; renderList(); } }), 'скрытые')),
-    el('div', { id: 'f_list', class: 'flist', tabindex: '0', onkeydown: listKeys }),
-    el('div', { id: 'f_drop', class: 'drop hid' }, 'Отпусти, чтобы закачать сюда'),
+    el('div', { class: 'fpanes' },
+      el('div', { id: 'l_pane', class: 'fpane' + (canLocal ? '' : ' off'), onmousedown: () => setActive(LC) },
+        el('div', { class: 'ph' },
+          el('span', { class: 'pt', title: 'Файлы этого компьютера — того, где открыт браузер' }, '💻 Компьютер'),
+          btn('↑', 'Вверх (Backspace)', () => lUp()),
+          btn('⟳', 'Обновить (F5)', () => lList(true)),
+          el('input', { id: 'l_path', class: 'path', readonly: true, title: 'Браузер даёт доступ только к выбранной папке и к тому, что внутри' }),
+          el('select', { id: 'l_recent', title: 'Недавние папки', onchange: e => lRecentPick(e.target) }),
+          filt(LC)),
+        el('div', { class: 'tb' },
+          btn('📂 Папка…', 'Выбрать папку на этом компьютере', () => lPick()),
+          btn('+ Папка', 'Новая папка', () => lNewDir()),
+          btn('Удалить', 'Delete — удалить с этого компьютера (насовсем, не в корзину)', () => lDelete(), 'danger'),
+          btn('На хост ➡', 'Скопировать выделенное в открытую справа папку хоста (или перетащи строки направо)', () => copyToHost(), 'pri')),
+        el('div', { id: 'l_list', class: 'flist', tabindex: '0', onkeydown: e => paneKeys(LC, e) }),
+        el('div', { id: 'l_drop', class: 'drop hid' }, 'Отпусти — скачать сюда')),
+      el('div', { id: 'f_pane', class: 'fpane', onmousedown: () => setActive(F) },
+        el('div', { class: 'ph' },
+          el('span', { class: 'pt', title: 'Файлы удалённой машины' }, '🖥 Хост'),
+          btn('↑', 'Вверх (Backspace)', () => go(pparent(F.path))),
+          btn('⟳', 'Обновить (F5)', () => go(F.path)),
+          el('input', { id: 'f_path', class: 'path', spellcheck: 'false', onkeydown: e => { if (e.key === 'Enter') go($('f_path').value.trim()); } }),
+          el('select', { id: 'f_places', title: 'Диски и папки хоста', onchange: e => { if (e.target.value !== '-') go(e.target.value); e.target.value = '-'; } }),
+          filt(F)),
+        el('div', { class: 'tb' },
+          btn('⬅ Скачать', 'Скачать выделенное в открытую слева папку компьютера (или перетащи строки налево); если папка не выбрана — спросит, куда сохранить', () => downloadSel(), 'pri'),
+          btn('Открыть', 'Открыть папку / файл в редакторе (Enter)', () => openSel()),
+          btn('⬆ Файлы', 'Закачать файлы в эту папку (или перетащи их сюда из проводника)', () => pickUpload(false)),
+          btn('⬆ Папку', 'Закачать папку целиком', () => pickUpload(true)),
+          btn('+ Папка', 'Новая папка', () => newItem(true)),
+          btn('+ Файл', 'Новый текстовый файл', () => newItem(false)),
+          btn('Переименовать', 'F2', () => renameSel()),
+          btn('В корзину', 'Delete — удалить в корзину Windows на хосте', () => deleteSel(), 'danger'),
+          el('label', { class: 'ck' }, el('input', { type: 'checkbox', onchange: e => { F.hidden = e.target.checked; paneRender(F); } }), 'скрытые')),
+        el('div', { id: 'f_list', class: 'flist', tabindex: '0', onkeydown: e => paneKeys(F, e) }),
+        el('div', { id: 'f_drop', class: 'drop hid' }, 'Отпусти — закачать сюда'))),
     el('div', { id: 'f_xfers', class: 'xfers' }),
     el('input', { id: 'f_up', type: 'file', multiple: true, class: 'hid', onchange: e => { uploadFiles([...e.target.files].map(f => ({ file: f, rel: f.name }))); e.target.value = ''; } }),
     el('input', { id: 'f_updir', type: 'file', webkitdirectory: true, class: 'hid', onchange: e => { uploadFiles([...e.target.files].map(f => ({ file: f, rel: (f.webkitRelativePath || f.name).replace(/\//g, '\\') }))); e.target.value = ''; } }),
   );
-  // перетаскивание файлов и папок с компьютера
-  let dragN = 0;
-  box.addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files')) { dragN++; $('f_drop').classList.remove('hid'); e.preventDefault(); } });
-  box.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; $('f_drop').classList.add('hid'); } });
-  box.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  wireDrop(LC);
+  wireDrop(F);
+  // файлы, брошенные мимо панели хоста, браузер не должен открывать у себя
+  box.addEventListener('dragover', e => { if (!dragSrc && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  box.addEventListener('drop', e => { if (!e.defaultPrevented) { e.preventDefault(); if (!dragSrc) toast('Файлы из проводника бросай на панель хоста (справа)'); } });
+  document.addEventListener('dragend', () => { dragSrc = null; $('l_drop').classList.add('hid'); $('f_drop').classList.add('hid'); });
+  lRecentSel();
+  setActive(F);
+}
+function setActive(P, focus) {
+  FA = P;
+  $('l_pane').classList.toggle('act', P === LC);
+  $('f_pane').classList.toggle('act', P === F);
+  $('ft_l').classList.toggle('on', P === LC);
+  $('ft_f').classList.toggle('on', P === F);
+  if (focus) $(P.id + '_list').focus();
+}
+// перетаскивание: строки между панелями (копирование) и файлы из проводника на панель хоста (закачка)
+function wireDrop(P) {
+  const box = $(P.id + '_pane'), hint = $(P.id + '_drop');
+  let n = 0;
+  const accepts = e => dragSrc ? dragSrc !== P : (P === F && e.dataTransfer.types.includes('Files'));
+  box.addEventListener('dragenter', e => { if (accepts(e)) { n++; hint.classList.remove('hid'); e.preventDefault(); } });
+  box.addEventListener('dragleave', () => { if (n && --n <= 0) { n = 0; hint.classList.add('hid'); } });
+  box.addEventListener('dragover', e => { if (accepts(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   box.addEventListener('drop', async e => {
+    if (!accepts(e)) return;
     e.preventDefault();
-    dragN = 0;
-    $('f_drop').classList.add('hid');
-    if (!F.path) return toast('Сначала открой папку, куда закачивать');
+    n = 0;
+    hint.classList.add('hid');
+    const src = dragSrc;
+    dragSrc = null;
+    if (src === LC) return copyToHost();
+    if (src === F) return copyToLocal();
+    if (!F.path) return toast('Сначала открой папку хоста, куда закачивать');
     const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
     const out = [];
     const walk = async (en, base) => {
       if (en.isFile) out.push({ file: await new Promise((r, j) => en.file(r, j)), rel: base + en.name });
       else if (en.isDirectory) {
         const rd = en.createReader();
+        let any = false;
         for (;;) {
           const list = await new Promise((r, j) => rd.readEntries(r, j));
           if (!list.length) break;
+          any = true;
           for (const c of list) await walk(c, base + en.name + '\\');
         }
+        if (!any) out.push({ dir: true, rel: base + en.name });
       }
     };
     for (const en of entries) await walk(en, '');
     uploadFiles(out);
   });
 }
+function paneDragStart(P, i, e) {
+  const x = P.view[i];
+  if (!x || x.drive || x.place) { e.preventDefault(); return; }
+  if (!P.sel.has(x.n)) { P.sel.clear(); P.sel.add(x.n); P.last = i; paneMarkSel(P); }
+  setActive(P);
+  dragSrc = P;
+  e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.setData('text/plain', [...P.sel].join('\n'));
+}
+
+// ---------- левая панель: папка этого компьютера ----------
+const IDB = (() => {  // маленькое хранилище ключ-значение (handle папки в localStorage не положить)
+  let p = null;
+  const db = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open('webdesk', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, fn) => {
+    const d = await db();
+    return new Promise((res, rej) => {
+      const t = d.transaction('kv', mode), q = fn(t.objectStore('kv'));
+      t.oncomplete = () => res(q.result);
+      t.onerror = () => rej(t.error);
+    });
+  };
+  return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)) };
+})();
+async function lInit() {
+  if (LC.inited) return;
+  LC.inited = true;
+  if (!canLocal) return paneRender(LC);
+  if (useOPFS) return lUse(await navigator.storage.getDirectory(), false);
+  try { LC.recent = (await IDB.get('local.recent')) || []; } catch (e) { LC.recent = []; }
+  lRecentSel();
+  if (LC.recent.length) await lUse(LC.recent[0].h, false);
+  else paneRender(LC);
+}
+async function lPerm(h, ask) {
+  if (!h.queryPermission) return true;  // OPFS — всегда можно
+  const o = { mode: 'readwrite' };
+  if (await h.queryPermission(o) === 'granted') return true;
+  return ask ? (await h.requestPermission(o)) === 'granted' : false;
+}
+async function lUse(h, ask) {  // сделать h корнем левой панели
+  let ok = false;
+  try { ok = await lPerm(h, ask); } catch (e) { toast('Доступ к папке: ' + e.message); }
+  if (!ok) { LC.need = h; LC.root = null; LC.stack = []; return paneRender(LC); }
+  LC.need = null;
+  LC.root = h;
+  LC.stack = [{ h, name: h.name || 'хранилище сайта' }];
+  lRemember(h);
+  await lList();
+}
+async function lRemember(h) {
+  if (useOPFS) return;
+  const r = [];
+  for (const x of LC.recent) if (!(await x.h.isSameEntry(h).catch(() => false))) r.push(x);
+  LC.recent = [{ name: h.name, h }, ...r].slice(0, 8);
+  IDB.set('local.recent', LC.recent).catch(() => {});
+  lRecentSel();
+}
+function lRecentSel() {
+  const s = $('l_recent');
+  if (!s) return;
+  s.innerHTML = '';
+  s.add(new Option('Недавние…', '-'));
+  LC.recent.forEach((r, i) => s.add(new Option('📁 ' + r.name, String(i))));
+  s.add(new Option('📂 Другая папка…', 'pick'));
+  s.value = '-';
+}
+function lRecentPick(s) {
+  const v = s.value;
+  s.value = '-';
+  if (v === 'pick') lPick();
+  else if (v !== '-' && LC.recent[+v]) lUse(LC.recent[+v].h, true);
+}
+async function lPick() {
+  if (!window.showDirectoryPicker) return toast('Браузер не умеет открывать папки компьютера');
+  try { await lUse(await showDirectoryPicker({ id: 'webdesk', mode: 'readwrite' }), true); }
+  catch (e) { if (e.name !== 'AbortError') toast('Папка: ' + e.message); }
+}
+const lCur = () => LC.stack[LC.stack.length - 1].h;
+async function lList(keepSel) {
+  if (!LC.root) return paneRender(LC);
+  const out = [];
+  try {
+    // fh — handle (не h: у списка хоста h — признак «скрытый»)
+    for await (const [n, h] of lCur().entries()) out.push({ n, d: h.kind === 'directory' ? 1 : 0, s: 0, m: 0, fh: h });
+    await Promise.all(out.filter(x => !x.d).map(async x => { try { const f = await x.fh.getFile(); x.s = f.size; x.m = f.lastModified; } catch (e) {} }));
+  } catch (e) {
+    if (e.name === 'NotFoundError' && LC.stack.length > 1) { LC.stack.pop(); return lList(); }
+    toast('Компьютер: ' + e.message);
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') { LC.need = LC.root; LC.root = null; LC.stack = []; }
+  }
+  LC.items = out;
+  if (!keepSel) { LC.sel.clear(); LC.last = -1; }
+  paneRender(LC);
+}
+function lEnter(h, name) { LC.stack.push({ h, name }); lList(); }
+function lUp() { if (LC.stack.length > 1) { LC.stack.pop(); lList(); } }
+async function lNewDir() {
+  if (!LC.root) return toast('Сначала выбери папку на компьютере');
+  const name = prompt('Имя новой папки', 'Новая папка');
+  if (!name) return;
+  try { await lCur().getDirectoryHandle(name, { create: true }); lList(); } catch (e) { toast('Не создано: ' + e.message); }
+}
+async function lDelete() {
+  const s = selOf(LC);
+  if (!s.length) return;
+  if (!confirm(`Удалить с этого компьютера НАСОВСЕМ (браузер удаляет мимо корзины): ${s.length === 1 ? '«' + s[0].n + '»' : s.length + ' объектов'}?`)) return;
+  for (const x of s) { try { await lCur().removeEntry(x.n, { recursive: true }); } catch (e) { toast(`«${x.n}»: ${e.message}`); } }
+  lList();
+}
+function localEmpty() {
+  const box = el('div', { class: 'lempty' });
+  if (!canLocal) {
+    box.append(el('p', {}, window.isSecureContext
+      ? 'Этот браузер не умеет открывать папки компьютера: нужен Chrome или Edge на компьютере (на телефонах и в Firefox/Safari такого нет).'
+      : 'Страница открыта по http — браузер не даёт доступа к файлам компьютера. Открой webdesk по https:// или с GitHub Pages.'),
+      el('p', {}, 'Без этой панели тоже можно: на панели «🖥 Хост» кнопки «⬆ Файлы» / «⬆ Папку» закачивают на хост, «⬅ Скачать» сохраняет с хоста.'));
+  } else if (LC.need) {
+    box.append(el('p', {}, `Нужно разрешение на папку «${LC.need.name}» — браузер спрашивает его заново после перезапуска.`),
+      el('button', { class: 'pri', onclick: () => lUse(LC.need, true) }, 'Разрешить доступ'), ' ',
+      el('button', { onclick: () => lPick() }, '📂 Другая папка…'));
+  } else {
+    box.append(el('p', {}, 'Выбери папку на этом компьютере — и копируй файлы между ней и хостом кнопками или перетаскиванием. В следующий раз она откроется сама.'),
+      el('button', { class: 'pri', onclick: () => lPick() }, '📂 Выбрать папку…'));
+  }
+  return box;
+}
+
+// ---------- копирование между панелями ----------
+async function copyToHost() {  // выделенное слева → в открытую папку хоста
+  const s = selOf(LC);
+  if (!s.length) return toast('Выдели файлы или папки на компьютере (слева)');
+  if (!F.path) return toast('Справа открой папку хоста, куда копировать');
+  const out = [];
+  const walk = async (h, rel) => {
+    if (h.kind === 'file') return void out.push({ file: await h.getFile(), rel });
+    let any = false;
+    for await (const [n, c] of h.entries()) { any = true; await walk(c, rel + '\\' + n); }
+    if (!any) out.push({ dir: true, rel });
+  };
+  try { for (const x of s) await walk(x.fh, x.n); } catch (e) { return toast('Чтение с компьютера: ' + e.message); }
+  uploadFiles(out);
+}
+async function copyToLocal() {  // выделенное справа → в открытую папку компьютера
+  const s = selOf(F).filter(x => !x.drive && !x.place);
+  if (!s.length) return toast('Выдели файлы или папки хоста (справа)');
+  if (!LC.root) return toast(canLocal ? 'Слева выбери папку на компьютере, куда скачивать' : 'Папки компьютера недоступны в этом браузере');
+  try { if (!await lPerm(LC.root, true)) return toast('Нет доступа к папке компьютера'); } catch (e) { return toast('Доступ: ' + e.message); }
+  const dir = lCur(), have = new Set(LC.items.map(y => y.n.toLowerCase()));
+  const ex = s.filter(x => have.has(x.n.toLowerCase())).map(x => x.n);
+  const replace = !ex.length || confirm(`Уже есть на компьютере: ${ex.slice(0, 5).join(', ')}${ex.length > 5 ? ' …' : ''}\nЗаменить? (Отмена — пропустить их)`);
+  for (const x of s) {
+    if (!replace && ex.includes(x.n)) continue;
+    try {
+      if (x.d) await downloadDir(full(x), await dir.getDirectoryHandle(x.n, { create: true }));
+      else await downloadFile(full(x), x.n, x.s, dir);
+    } catch (e) { toast(`«${x.n}»: ${e.message}`); }
+  }
+  if (LC.root) lList(true);
+}
 
 async function showFiles() {
   buildFiles();
   panelOpen('files', true);
+  lInit();
   if (!F.roots) {
     try { F.roots = await rpc('fs.roots'); } catch (e) { return toast('Файлы: ' + e.message); }
     const sel = $('f_places');
     sel.innerHTML = '';
-    sel.add(new Option('Диски и папки…', ''));
-    sel.add(new Option('🖥 Этот компьютер', ''));
+    sel.add(new Option('Диски и папки…', '-'));
+    sel.add(new Option('🖥 Диски хоста', ''));
     for (const r of F.roots.roots) sel.add(new Option(`💽 ${r.p} ${r.n || ''} — свободно ${fmtSize(r.free)}`, r.p));
     for (const p of F.roots.places) sel.add(new Option('📁 ' + p.n, p.p));
   }
@@ -185,11 +413,11 @@ async function showFiles() {
 async function go(path) {
   F.sel.clear();
   F.last = -1;
-  if (!path) {  // «Этот компьютер»
+  if (!path) {  // диски и избранные папки хоста
     F.path = '';
     F.items = (F.roots ? F.roots.roots : []).map(r => ({ n: r.p, d: 1, s: r.total - r.free, m: 0, drive: r }))
       .concat((F.roots ? F.roots.places : []).map(p => ({ n: p.p, d: 1, s: 0, m: 0, place: p.n })));
-    renderList();
+    paneRender(F);
     return;
   }
   try {
@@ -197,64 +425,83 @@ async function go(path) {
     F.path = r.path;
     F.items = r.items;
     cfg.filesPath = F.path; saveCfg();
-    renderList();
-    $('f_list').focus();
+    paneRender(F);
+    if (FA === F) $('f_list').focus();
   } catch (e) { toast('Не открыть «' + path + '»: ' + e.message); }
 }
 
-function visibleItems() {
-  let it = F.items.filter(x => (F.hidden || !x.h) && (!F.filter || x.n.toLowerCase().includes(F.filter)));
-  const { k, asc } = F.sort;
+// ---------- общее для обеих панелей: список, выделение, клавиши ----------
+function paneVisible(P) {
+  let it = P.items.filter(x => (P.hidden || !x.h) && (!P.filter || x.n.toLowerCase().includes(P.filter)));
+  const { k, asc } = P.sort;
   it.sort((a, b) => (b.d - a.d) || (k === 'n' ? a.n.localeCompare(b.n, 'ru', { numeric: true }) : (a[k] - b[k])) * (asc ? 1 : -1));
   return it;
 }
 const icon = x => x.drive ? '💽' : x.place ? '📁' : x.d ? '📁' : /\.(txt|md|log|ini|cfg|conf|json|xml|ya?ml|csv|js|ts|c|cpp|h|hpp|py|ps1|bat|cmd|sh|html?|css|sql|go|rs|java|cs)$/i.test(x.n) ? '📄' : /\.(zip|7z|rar|gz)$/i.test(x.n) ? '🗜' : /\.(jpe?g|png|gif|webp|bmp|ico)$/i.test(x.n) ? '🖼' : /\.(exe|msi|dll)$/i.test(x.n) ? '⚙' : '📃';
-function renderList() {
-  $('f_path').value = F.path || 'Этот компьютер';
-  const list = $('f_list');
+function paneRender(P) {
+  if (P === F) $('f_path').value = F.path || 'Диски хоста';
+  else $('l_path').value = LC.root ? LC.stack.map(s => s.name).join('\\') : '';
+  const list = $(P.id + '_list');
   list.innerHTML = '';
-  const hdr = (k, t) => el('th', { onclick: () => { F.sort = { k, asc: F.sort.k === k ? !F.sort.asc : true }; renderList(); } }, t + (F.sort.k === k ? (F.sort.asc ? ' ▲' : ' ▼') : ''));
+  if (P === LC && !LC.root) { LC.view = []; list.append(localEmpty()); return; }
+  const hdr = (k, t) => el('th', { onclick: () => { P.sort = { k, asc: P.sort.k === k ? !P.sort.asc : true }; paneRender(P); } }, t + (P.sort.k === k ? (P.sort.asc ? ' ▲' : ' ▼') : ''));
   const tb = el('table', {}, el('tr', {}, hdr('n', 'Имя'), hdr('s', 'Размер'), hdr('m', 'Изменён')));
-  const items = visibleItems();
-  F.view = items;
-  items.forEach((x, i) => {
-    const tr = el('tr', {
-      class: F.sel.has(x.n) ? 'sel' : '',
-      onclick: e => selectRow(i, e),
-      ondblclick: () => openItem(x),
-    },
-      el('td', {}, icon(x) + ' ' + (x.place ? x.place + '  ' : '') + x.n + (x.drive && x.drive.n ? '  ' + x.drive.n : '')),
-      el('td', { class: 'num' }, x.drive ? `${fmtSize(x.drive.free)} своб.` : x.d ? '' : fmtSize(x.s)),
-      el('td', {}, x.m ? fmtDate(x.m) : ''));
-    tb.append(tr);
-  });
-  if (!items.length) tb.append(el('tr', {}, el('td', { colspan: 3, class: 'empty' }, F.items.length ? 'ничего не подходит под фильтр' : 'пусто')));
+  const items = paneVisible(P);
+  P.view = items;
+  items.forEach((x, i) => tb.append(el('tr', {
+    'data-i': i,
+    class: P.sel.has(x.n) ? 'sel' : '',
+    draggable: x.drive || x.place ? null : 'true',
+    onclick: e => paneSelect(P, i, e),
+    ondblclick: () => paneOpen(P, x),
+    ondragstart: e => paneDragStart(P, i, e),
+  },
+    el('td', {}, icon(x) + ' ' + (x.place ? x.place + '  ' : '') + x.n + (x.drive && x.drive.n ? '  ' + x.drive.n : '')),
+    el('td', { class: 'num' }, x.drive ? `${fmtSize(x.drive.free)} своб.` : x.d ? '' : fmtSize(x.s)),
+    el('td', {}, x.m ? fmtDate(x.m) : ''))));
+  if (!items.length) tb.append(el('tr', {}, el('td', { colspan: 3, class: 'empty' }, P.items.length ? 'ничего не подходит под фильтр' : 'пусто')));
   list.append(tb);
 }
-function selectRow(i, e) {
-  const x = F.view[i];
-  if (e.shiftKey && F.last >= 0) {
-    const [a, b] = [Math.min(F.last, i), Math.max(F.last, i)];
-    if (!e.ctrlKey) F.sel.clear();
-    for (let k = a; k <= b; k++) F.sel.add(F.view[k].n);
-  } else if (e.ctrlKey || e.metaKey) { F.sel.has(x.n) ? F.sel.delete(x.n) : F.sel.add(x.n); F.last = i; }
-  else { F.sel.clear(); F.sel.add(x.n); F.last = i; }
-  renderList();
+function paneMarkSel(P) {  // без перерисовки (перерисовка во время dragstart сорвала бы перетаскивание)
+  for (const r of $(P.id + '_list').querySelectorAll('tr[data-i]')) { const x = P.view[+r.dataset.i]; r.classList.toggle('sel', !!x && P.sel.has(x.n)); }
 }
-function listKeys(e) {
-  if (e.key === 'Enter') openSel();
-  else if (e.key === 'Backspace') go(pparent(F.path));
-  else if (e.key === 'Delete') deleteSel();
-  else if (e.key === 'F2') renameSel();
-  else if (e.key === 'F5') { e.preventDefault(); go(F.path); }
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); F.view.forEach(x => F.sel.add(x.n)); renderList(); }
-  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+function paneSelect(P, i, e) {
+  setActive(P);
+  const x = P.view[i];
+  if (e.shiftKey && P.last >= 0) {
+    const [a, b] = [Math.min(P.last, i), Math.max(P.last, i)];
+    if (!e.ctrlKey) P.sel.clear();
+    for (let k = a; k <= b; k++) P.sel.add(P.view[k].n);
+  } else if (e.ctrlKey || e.metaKey) { P.sel.has(x.n) ? P.sel.delete(x.n) : P.sel.add(x.n); P.last = i; }
+  else { P.sel.clear(); P.sel.add(x.n); P.last = i; }
+  paneMarkSel(P);
+}
+function paneOpen(P, x) {
+  if (P === F) return openItem(x);
+  if (x.d) return lEnter(x.fh, x.n);
+  toast('Это файл на вашем компьютере. Чтобы открыть его в редакторе — скопируй на хост (➡)');
+}
+function paneKeys(P, e) {
+  const k = e.key;
+  if (k === 'Tab') { e.preventDefault(); setActive(other(P), true); }
+  else if (k === 'Enter') { const s = selOf(P); if (P === F) openSel(); else if (s.length === 1) paneOpen(P, s[0]); }
+  else if (k === 'Backspace') P === F ? go(pparent(F.path)) : lUp();
+  else if (k === 'Delete') P === F ? deleteSel() : lDelete();
+  else if (k === 'F2' && P === F) renameSel();
+  else if (k === 'F5') { e.preventDefault(); P === F ? go(F.path) : lList(true); }
+  else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'a') { e.preventDefault(); P.view.forEach(x => P.sel.add(x.n)); paneMarkSel(P); }
+  else if (k === 'ArrowDown' || k === 'ArrowUp') {
     e.preventDefault();
-    const i = Math.max(0, Math.min(F.view.length - 1, F.last + (e.key === 'ArrowDown' ? 1 : -1)));
-    if (F.view[i]) { F.sel.clear(); F.sel.add(F.view[i].n); F.last = i; renderList(); }
-  } else return;
+    const i = Math.max(0, Math.min(P.view.length - 1, P.last + (k === 'ArrowDown' ? 1 : -1)));
+    if (P.view[i]) {
+      P.sel.clear(); P.sel.add(P.view[i].n); P.last = i; paneMarkSel(P);
+      const r = $(P.id + '_list').querySelector(`tr[data-i="${i}"]`);
+      if (r) r.scrollIntoView({ block: 'nearest' });
+    }
+  }
 }
-const selItems = () => (F.view || []).filter(x => F.sel.has(x.n));
+const selOf = P => (P.view || []).filter(x => P.sel.has(x.n));
+const selItems = () => selOf(F);
 const full = x => (x.drive || x.place) ? x.n : pjoin(F.path, x.n);
 const BINARY = /\.(exe|dll|sys|msi|zip|7z|rar|gz|tgz|bz2|xz|iso|img|vhdx?|jpe?g|png|gif|webp|bmp|ico|mp[34]|mkv|avi|mov|webm|wav|flac|ogg|pdf|docx?|xlsx?|pptx?|db|sqlite|bin|dat|pak|class|jar|pyc|obj|o|a|lib|pdb)$/i;
 function openItem(x) {
@@ -339,7 +586,7 @@ async function downloadFile(path, name, size, dirHandle) {
   try {
     if (dirHandle) writable = await (await dirHandle.getFileHandle(name, { create: true })).createWritable();
     else if (hasFSA) writable = await (await showSaveFilePicker({ suggestedName: name })).createWritable();
-  } catch (e) { if (e.name === 'AbortError') return; toast('Диск: ' + e.message); }
+  } catch (e) { if (e.name === 'AbortError') return; toast('Диск: ' + e.message); if (dirHandle) return; }
   const t = addXfer('down', name, size);
   try {
     const r = await rpc('dl.open', { path });
@@ -413,10 +660,10 @@ function uploadFiles(list) {
   if (!list.length) return;
   const base = F.path;
   upQueue = upQueue.then(async () => {
-    const dirs = new Set();
-    for (const { rel } of list) { const p = rel.split('\\'); for (let i = 1; i < p.length; i++) dirs.add(p.slice(0, i).join('\\')); }
+    const dirs = new Set();  // {dir:true} — пустая папка: создать и её саму
+    for (const { rel, dir } of list) { const p = rel.split('\\'); for (let i = 1; i < p.length + (dir ? 1 : 0); i++) dirs.add(p.slice(0, i).join('\\')); }
     for (const d of [...dirs].sort((a, b) => a.length - b.length)) await rpc('fs.mkdir', { path: pjoin(base, d) }).catch(() => {});
-    for (const it of list) await uploadOne(it.file, pjoin(base, it.rel), it.rel);
+    for (const it of list) if (!it.dir) await uploadOne(it.file, pjoin(base, it.rel), it.rel);
     if (F.path === base) go(base);
   });
 }
@@ -480,8 +727,9 @@ function onXa(m) {  // подтверждение куска закачки
   if (u.wake) { const w = u.wake; u.wake = null; w(); }
 }
 async function downloadSel() {
-  const s = selItems();
-  if (!s.length) return toast('Выдели файлы (или папки — по HTTPS)');
+  const s = selItems().filter(x => !x.drive && !x.place);
+  if (!s.length) return toast('Выдели файлы или папки хоста');
+  if (LC.root) return copyToLocal();  // слева открыта папка компьютера — туда, без диалогов
   download(s);
 }
 

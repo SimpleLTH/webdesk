@@ -55,9 +55,24 @@ button:hover { background: #355c95; }
 .utab tr.me td { color: #9cd39c; }
 .hint { color: #888; font-size: 12px; padding: 6px 8px 8px; }
 #files { top: 34px; left: 12px; right: 12px; bottom: 12px; display: flex; flex-direction: column; }
-#files .path { flex: 1; min-width: 200px; font-family: Consolas, monospace; }
-#files .filter { width: 130px; }
+#files .path { flex: 1; min-width: 90px; font-family: Consolas, monospace; }
+#files .filter { width: 90px; }
+#files select { max-width: 150px; }
 #files .tb { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 8px; border-bottom: 1px solid #333; align-items: center; }
+.panel button.pri { background: #24508a; }
+.panel button.pri:hover { background: #2d63a8; }
+/* две панели: слева этот компьютер, справа хост; активная подчёркнута сверху */
+.fpanes { flex: 1; display: flex; min-height: 0; }
+.fpane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; position: relative; border-top: 2px solid transparent; }
+.fpane + .fpane { border-left: 1px solid #333; }
+.fpane.act { border-top-color: #3b78c4; }
+.fpane .pt { color: #9bb3cf; font-weight: 600; white-space: nowrap; }
+.fpane:not(.act) .flist tr.sel td { background: #2c3a4d; }
+#files .fpane.off .tb, #files .fpane.off .ph button, #files .fpane.off .ph select, #files .fpane.off .ph input { display: none; }
+.lempty { padding: 24px 20px; color: #aaa; line-height: 1.55; max-width: 520px; }
+.lempty p { margin: 0 0 10px; }
+.ftabs { display: none; gap: 4px; }
+.ftabs button.on { background: #2a5c9a; }
 .flist { flex: 1; overflow: auto; outline: none; }
 .flist table { border-collapse: collapse; width: 100%; }
 .flist th { position: sticky; top: 0; background: #202022; text-align: left; padding: 5px 8px; color: #999; font-weight: 500; cursor: pointer; user-select: none; }
@@ -66,7 +81,7 @@ button:hover { background: #355c95; }
 .flist td.empty { color: #777; padding: 20px; text-align: center; }
 .flist tr:hover td { background: #26262a; }
 .flist tr.sel td { background: #24426b; }
-.drop { position: absolute; inset: 80px 20px 20px; border: 2px dashed #5a8fd6; border-radius: 10px; background: rgba(30,60,100,.35);
+.drop { position: absolute; inset: 70px 10px 10px; border: 2px dashed #5a8fd6; border-radius: 10px; background: rgba(30,60,100,.35);
   display: flex; align-items: center; justify-content: center; font-size: 18px; color: #cde; pointer-events: none; }
 .xfers { max-height: 30%; overflow: auto; border-top: 1px solid #333; }
 .xfers:empty { display: none; }
@@ -128,8 +143,11 @@ body.touch #cv, body.touch #vv { touch-action: none; -webkit-user-select: none; 
   #st { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
   #users { left: 4px; right: 4px; min-width: 0; overflow-x: auto; }
   #files { left: 4px; right: 4px; top: 40px; bottom: 4px; }
-  #files .path { min-width: 120px; }
-  #files .filter { width: 90px; }
+  #files .path { min-width: 100px; }
+  #files .filter { width: 80px; }
+  .ftabs { display: flex; }
+  .fpane:not(.act) { display: none; }
+  .fpane + .fpane { border-left: 0; }
   .flist td:nth-child(3), .flist th:nth-child(3) { display: none; }
   .xf { grid-template-columns: 1fr 60px; }
   .xf .xi { grid-column: 1 / 3; }
