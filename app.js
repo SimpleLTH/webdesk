@@ -7,7 +7,18 @@ const ctx = cv.getContext('2d', { alpha: false, desynchronized: true });
 const enc = new TextEncoder();
 // По http (не localhost) браузер прячет WebCodecs и WebCrypto → декодируем через MSE (fMP4 в <video>).
 const AV1_MP4 = 'video/mp4; codecs="av01.0.08M.08"';
-const useMSE = new URLSearchParams(location.search).has('mse') || !('VideoDecoder' in window);
+let useMSE = new URLSearchParams(location.search).has('mse') || !('VideoDecoder' in window);
+// Телефон/планшет: касания обрабатывает touch.js; хост тогда шлёт позицию курсора (рисуем его сами)
+const isTouch = matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && !matchMedia('(pointer: fine)').matches);
+// Умеет ли устройство AV1 (на iPhone/iPad — только с аппаратным декодером); если WebCodecs не может — пробуем MSE
+let av1ok = true;
+const av1Ready = (async () => {
+  let wc = false;
+  if (!useMSE) { try { wc = (await VideoDecoder.isConfigSupported({ codec: 'av01.0.08M.08', codedWidth: 1920, codedHeight: 1080 })).supported; } catch (e) {} }
+  const ms = !!(window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"'));
+  if (!wc && ms && !useMSE) { useMSE = true; view = vv; }
+  av1ok = wc || ms;
+})();
 let view = useMSE ? vv : cv;   // элемент, на котором показываем экран и ловим мышь
 let RW = 0, RH = 0;            // размер удалённого экрана
 
@@ -29,8 +40,13 @@ function formToCfg() {
   cfg.minq = +$('o_minq').value; cfg.i444 = $('o_i444').checked; cfg.clip = $('o_clip').checked;
   cfg.remember = $('o_rem').checked; if (!cfg.remember) forgetKey();
   cfg.name = $('o_name').value.trim().slice(0, 40);
-  cfg.server = $('o_srv').value.trim().replace(/^(https?|wss?):\/\//i, '').replace(/\/.*$/, '');
-  if (cfg.server) cfg.servers = [cfg.server, ...(cfg.servers || []).filter(s => s !== cfg.server)].slice(0, 8);
+  const srv = $('o_srv').value.trim().replace(/^(https?|wss?):\/\//i, '').replace(/\/.*$/, '');
+  if (srvOverride !== null) {  // это окно со своим сервером — меняем только его адрес
+    srvOverride = srv;
+    urlArgs.set('srv', srv);
+    history.replaceState(null, '', '?' + urlArgs.toString());
+  } else cfg.server = srv;
+  if (srv) cfg.servers = [srv, ...(cfg.servers || []).filter(s => s !== srv)].slice(0, 8);
   saveCfg();
 }
 // ---------- состояние ----------
@@ -40,7 +56,10 @@ const now = () => performance.now();
 // Сервер (IP:порт) хранится в localStorage. Страница может открываться с самого хоста или с GitHub Pages:
 // тогда адрес задаётся в форме. К чужому хосту — только wss (снаружи хост ws без TLS не принимает).
 const pageIsHost = /^https?:$/.test(location.protocol) && !/\.github\.io$/i.test(location.hostname);
-const server = () => (cfg.server || '').trim() || (pageIsHost ? location.host : '');
+// окно, открытое со ссылки ?srv=IP:порт (из «Открыть все»), держит свой сервер и не трогает общий выбор
+const urlArgs = new URLSearchParams(location.search);
+let srvOverride = urlArgs.get('srv');
+const server = () => (srvOverride || cfg.server || '').trim() || (pageIsHost ? location.host : '');
 const isLoop = h => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(h);
 const wsBase = () => {
   const h = server();
@@ -176,8 +195,9 @@ function codecStr(w, h, prof) {
 
 // ---------- подключение ----------
 function canPlay() {
-  if (useMSE && !(window.MediaSource && MediaSource.isTypeSupported(AV1_MP4))) {
-    loginErr('Браузер не умеет AV1 ни через WebCodecs, ни через MSE. Нужен Chrome/Edge/Firefox свежей версии.');
+  if (!av1ok) {
+    loginErr('Это устройство не декодирует AV1. iPhone/iPad умеют его только с аппаратным декодером (iPhone 15 Pro и новее, iPad на M3+). ' +
+      'На Android и ПК подойдёт свежий Chrome, Edge или Firefox.');
     return false;
   }
   return true;
@@ -214,7 +234,7 @@ function auth() {
       const mac = signHello(m);
       if (!mac) { done = true; ws.close(); if (S) disconnect(''); needPassword('Введи пароль'); return; }
       ws.send(JSON.stringify({ t: 'auth', mac, name: cfg.name || defaultName(), lanes: cfg.lanes, maxKbps: cfg.maxk, startKbps: cfg.startk,
-        maxFps: cfg.maxf, minQ: cfg.minq, i444: cfg.i444 ? 1 : 0, clip: cfg.clip ? 1 : 0 }));
+        maxFps: cfg.maxf, minQ: cfg.minq, i444: cfg.i444 ? 1 : 0, clip: cfg.clip ? 1 : 0, touch: isTouch ? 1 : 0 }));
     } else if (m.t === 'ok') {
       done = true;
       if (cfg.remember && authKey) $('forget').classList.remove('hid');
@@ -263,7 +283,8 @@ function startSession(m, ws0) {
   if (useMSE) mse.reset();
   cv.classList.toggle('hid', useMSE);
   vv.classList.toggle('hid', !useMSE);
-  document.title = (m.name || 'webdesk') + ' — webdesk';
+  document.title = (connName() || m.name || 'webdesk') + ' — webdesk';
+  winMark(true);
   $('login').classList.add('hid');
   $('bar').classList.remove('hid');
   showMsg('');
@@ -365,6 +386,7 @@ function onMsg(data, lane) {
     case 1: onChunk(data, dv); break;
     case 2: case 3: onCursor(data, dv); break;
     case 0x20: onDl(data); break;
+    case 6: onCursorPos(dv); break;
     case 0x22: onRsZ(data); break;
     case 5: { // эхо нашего пинга → RTT, меряем сами и часто (раз в 0.5 с)
       const r = ((now() >>> 0) - dv.getUint32(1, true)) >>> 0;
@@ -715,6 +737,7 @@ function onCursor(buf, dv) {
     S.cursors.set(id, `url(data:image/png;base64,${btoa(bin)}) ${hx} ${hy}, default`);
   }
   view.style.cursor = id === 0 ? 'none' : (S.cursors.get(id) || 'default');
+  touchCursorShape(id);
 }
 
 // ---------- буфер обмена ----------
@@ -803,14 +826,14 @@ function canvasXY(e) {
 }
 for (const el of [cv, vv]) {
 el.addEventListener('pointermove', e => {
-  if (!S) return;
+  if (!S || e.pointerType === 'touch') return;
   const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
   const last = evs.length ? evs[evs.length - 1] : e;
   const [x, y] = canvasXY(last);
   queueMove(x, y);
 });
 el.addEventListener('pointerdown', e => {
-  if (!S) return;
+  if (!S || e.pointerType === 'touch') return;
   e.preventDefault();
   el.setPointerCapture(e.pointerId);
   const [x, y] = canvasXY(e); moveXY = [x, y];
@@ -818,7 +841,7 @@ el.addEventListener('pointerdown', e => {
   focusKb();
 });
 el.addEventListener('pointerup', e => {
-  if (!S) return;
+  if (!S || e.pointerType === 'touch') return;
   e.preventDefault();
   const [x, y] = canvasXY(e); moveXY = [x, y];
   sendEvent([2, e.button, 0]);
@@ -840,8 +863,14 @@ el.addEventListener('wheel', e => {
 
 function focusKb() { if (S) kb.focus({ preventScroll: true }); }
 let pastePending = null;
+// Мобильные клавиатуры: keydown часто без кода (229/Unidentified) — такие отдаём событиям input/beforeinput;
+// у кнопок без кода (Enter/Backspace на Android) берём клавишу по e.key
+const KEY_BY_NAME = { Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Escape', Delete: 'Delete',
+  ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', Home: 'Home', End: 'End' };
 kb.addEventListener('keydown', e => {
   if (!S) return;
+  if (e.key === 'Unidentified' || e.keyCode === 229 || e.isComposing) return;
+  if (!e.code && KEY_BY_NAME[e.key]) { e.preventDefault(); pressKey(KEY_BY_NAME[e.key]); return; }
   const pasteCombo = (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === 'Insert' && e.shiftKey);
   if (pasteCombo && cfg.clip) {
     // не отменяем — браузер выдаст событие paste с текстом; клавишу отправим после текста
@@ -877,10 +906,22 @@ kb.addEventListener('paste', e => {
   if (code) keyEvent(code, true);
 });
 // мобильная экранная клавиатура: символы приходят как input без keydown-кодов
+// В поле всегда лежит «сторож» (неразрывный пробел): на пустом поле Android не сообщает о Backspace.
+// Сторож пропал — значит нажали Backspace; всё, что дописано после него, — набранные символы.
+const KB_SENT = ' ';
+kb.value = KB_SENT;
+kb.addEventListener('beforeinput', e => {
+  if (!S || !e.cancelable) return;
+  if (e.inputType === 'deleteContentBackward') { e.preventDefault(); pressKey('Backspace'); }
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') { e.preventDefault(); pressKey('Enter'); }
+});
 kb.addEventListener('input', () => {
-  if (!S) { kb.value = ''; return; }
-  for (const ch of kb.value) { const cp = ch.codePointAt(0); if (cp < 0x10000) sendEvent([5, cp & 255, cp >> 8]); }
-  kb.value = '';
+  if (!S) { kb.value = KB_SENT; return; }
+  const v = kb.value;
+  if (!v.includes(KB_SENT)) pressKey('Backspace');
+  for (const ch of v.replace(KB_SENT, '')) { if (ch === '\n') pressKey('Enter'); else softChar(ch); }
+  kb.value = KB_SENT;
+  kb.setSelectionRange(1, 1);
 });
 window.addEventListener('blur', releaseAll);
 // закрыли/перезагрузили вкладку — сразу освободить место в списке пользователей (а не ждать 60 с переподключения)
@@ -894,7 +935,7 @@ document.addEventListener('mousemove', e => {
   const show = e.clientY < 6 || barPinned || e.target.closest('#bar,#live,#users,#files');
   $('bar').style.opacity = show ? '1' : '0.15';
 });
-$('b_off').onclick = () => { sendEvent([6]); disconnect(''); };
+$('b_off').onclick = () => { sendEvent([6]); winMark(false); disconnect(''); renderConns(); };
 $('b_users').onclick = () => { const on = $('users').classList.contains('hid'); if (on) renderUsers(); panelOpen('users', on); };
 $('b_files').onclick = () => { if ($('files').classList.contains('hid')) showFiles(); else panelOpen('files', false); };
 $('b_edit').onclick = () => { $('editor').classList.remove('hid'); if (ED.cur) edSwitch(ED.cur); };
@@ -961,6 +1002,7 @@ $('b_res').addEventListener('change', () => {
 
 function layout() {
   syncRes();
+  if (typeof applyZoom === 'function') setTimeout(applyZoom, 0);
   $('b_fit').textContent = cfg.fit ? '1:1' : '⤢';
   wrap.classList.toggle('fit', cfg.fit);
   if (!RW || !RH) return;
@@ -1021,7 +1063,71 @@ setInterval(() => {
 }, 1000);
 
 // автовход: если на этом устройстве сохранён ключ — подключаемся сразу, без ввода пароля
-if (server() && hasKey()) {
+
+// ---------- сохранённые подключения и несколько окон ----------
+// cfg.conns = [{name, srv}]. Каждое можно открыть здесь или в отдельном окне (?srv=…); «Открыть все» — сразу все.
+// Открытые окна отмечаются в localStorage (webdesk.wins) раз в 5 с — после перезапуска браузера их можно восстановить.
+const connName = () => { const c = (cfg.conns || []).find(c => c.srv === server()); return c ? c.name : (urlArgs.get('name') || ''); };
+const WIN_ID = sessionStorage.getItem('webdesk.win') || (() => { const id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('webdesk.win', id); return id; })();
+const winsLoad = () => { try { return JSON.parse(localStorage.getItem('webdesk.wins') || '{}') || {}; } catch (e) { return {}; } };
+const winsSave = o => localStorage.setItem('webdesk.wins', JSON.stringify(o));
+function winMark(on) {
+  const o = winsLoad();
+  if (on) o[WIN_ID] = { srv: server(), name: connName(), t: Date.now() }; else delete o[WIN_ID];
+  winsSave(o);
+}
+setInterval(() => { if (S && !S.closed) winMark(true); }, 5000);
+function openWin(c, asWindow = true) {
+  const u = location.pathname + '?srv=' + encodeURIComponent(c.srv) + (c.name ? '&name=' + encodeURIComponent(c.name) : '');
+  const w = window.open(u, '_blank', asWindow ? `popup,width=${Math.round(screen.availWidth * 0.6)},height=${Math.round(screen.availHeight * 0.7)}` : '');
+  return !!w;
+}
+function openMany(list) {
+  let blocked = 0;
+  for (const c of list) if (!openWin(c, cfg.asWindows !== false)) blocked++;
+  if (blocked) loginErr(`Браузер заблокировал ${blocked} окн(а). Разреши всплывающие окна для этого сайта (значок в адресной строке) и нажми ещё раз.`);
+}
+function renderConns() {
+  const box = $('conns');
+  box.innerHTML = '';
+  const conns = cfg.conns || [];
+  const now_ = Date.now(), wins = winsLoad();
+  const past = Object.entries(wins).filter(([id, w]) => id !== WIN_ID && now_ - w.t > 15000).map(([, w]) => w);
+  const live = Object.entries(wins).filter(([id, w]) => id !== WIN_ID && now_ - w.t <= 15000).length;
+  const b = (t, title, fn, cls) => el('button', { type: 'button', title, class: cls || '', onclick: fn }, t);
+  box.append(el('div', { class: 'ch' }, el('b', {}, 'Подключения'),
+    b('+ сохранить', 'Сохранить сервер из поля выше', () => {
+      const srv = $('o_srv').value.trim();
+      if (!srv) return loginErr('Сначала впиши сервер');
+      const name = prompt('Название подключения', srv);
+      if (name === null) return;
+      cfg.conns = [...conns.filter(c => c.srv !== srv), { name: name || srv, srv }];
+      saveCfg(); renderConns();
+    }, 'link')));
+  for (const c of conns) {
+    box.append(el('div', { class: 'crow' },
+      el('span', { class: 'cn', title: c.srv }, c.name, el('i', {}, ' ' + c.srv)),
+      b('открыть', 'В этом окне', () => { $('o_srv').value = c.srv; $('lf').requestSubmit(); }),
+      b('↗', 'В новом окне', () => { if (!openWin(c, cfg.asWindows !== false)) loginErr('Разреши всплывающие окна для этого сайта'); }),
+      b('✕', 'Удалить из списка', () => { cfg.conns = conns.filter(x => x !== c); saveCfg(); renderConns(); })));
+  }
+  if (conns.length > 1) box.append(b(`Открыть все (${conns.length}) в отдельных окнах`, '', () => openMany(conns)));
+  if (past.length) box.append(b(`Восстановить окна прошлого раза (${past.length})`, past.map(w => w.name || w.srv).join(', '), () => {
+    const o = winsLoad();
+    for (const [id, w] of Object.entries(o)) if (id !== WIN_ID && Date.now() - w.t > 15000) delete o[id];
+    winsSave(o);
+    openMany(past);
+  }));
+  box.append(el('label', { class: 'ck' }, el('input', { type: 'checkbox', checked: cfg.asWindows !== false, onchange: e => { cfg.asWindows = e.target.checked; saveCfg(); } }),
+    'отдельными окнами (иначе вкладками)'));
+  if (live) box.append(el('div', { class: 'hint' }, `Сейчас открыто ещё окон: ${live}`));
+}
+if (urlArgs.get('name')) document.title = urlArgs.get('name') + ' — webdesk';
+// после загрузки ВСЕХ скриптов (tools.js/touch.js) и проверки AV1
+const domReady = new Promise(r => document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', r) : r());
+Promise.all([av1Ready, domReady]).then(() => {
+  renderConns();
+  if (!(server() && hasKey())) { if (!av1ok) canPlay(); return; }
   $('forget').classList.remove('hid');
   if (canPlay()) { $('go').disabled = true; loginErr('Подключаюсь с сохранённым паролем…'); auth(); }
-}
+});

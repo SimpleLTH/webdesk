@@ -33,7 +33,8 @@ button:hover { background: #355c95; }
 #live select { padding: 3px 5px; }
 #msg { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 6; background: rgba(30,30,30,.95);
   border: 1px solid #444; border-radius: 8px; padding: 12px 16px; max-width: 80vw; white-space: pre-wrap; }
-#kb { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
+/* скрытое поле ввода: в видимой области, иначе мобильные клавиатуры не открываются; 16px — без авто-зума iOS */
+#kb { position: fixed; left: 0; bottom: 0; width: 2px; height: 2px; opacity: 0; font-size: 16px; border: 0; padding: 0; resize: none; z-index: -1; }
 
 /* ---------- панели: пользователи, файлы ---------- */
 .panel { position: fixed; z-index: 7; background: rgba(22,22,24,.98); border: 1px solid #3a3a3a; border-radius: 8px; color: #ddd; font-size: 13px;
@@ -112,3 +113,37 @@ button:hover { background: #355c95; }
 .ed-pane.wrap .ed-hl, .ed-pane.wrap .ed-ta { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ed-status { padding: 3px 10px; background: #007acc; color: #fff; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hc { color: #6a9955; } .hs { color: #ce9178; } .hn { color: #b5cea8; } .hk { color: #569cd6; } .hf { color: #dcdcaa; }
+
+/* ---------- телефоны и планшеты ---------- */
+#rcur { position: fixed; z-index: 4; pointer-events: none; image-rendering: pixelated; filter: drop-shadow(0 0 1px #000); }
+#xkeys { position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; display: flex; gap: 4px; overflow-x: auto; padding: 5px;
+  background: rgba(18,18,18,.96); border-top: 1px solid #333; -webkit-overflow-scrolling: touch; }
+#xkeys button { flex: none; min-width: 44px; height: 40px; padding: 0 10px; background: #2b2b2b; font-size: 14px; }
+#xkeys button.on, #bar button.on { background: #2a5c9a; }
+body.touch #bar { opacity: 1 !important; max-width: 100vw; overflow-x: auto; flex-wrap: nowrap; }
+body.touch #bar button, body.touch #bar select { min-height: 34px; min-width: 34px; font-size: 15px; }
+body.touch #st { max-width: 38vw; overflow: hidden; text-overflow: ellipsis; }
+body.touch #cv, body.touch #vv { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+@media (max-width: 760px) {
+  #st { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
+  #users { left: 4px; right: 4px; min-width: 0; overflow-x: auto; }
+  #files { left: 4px; right: 4px; top: 40px; bottom: 4px; }
+  #files .path { min-width: 120px; }
+  #files .filter { width: 90px; }
+  .flist td:nth-child(3), .flist th:nth-child(3) { display: none; }
+  .xf { grid-template-columns: 1fr 60px; }
+  .xf .xi { grid-column: 1 / 3; }
+  #live { flex-wrap: wrap; left: 4px; right: 4px; transform: none; }
+  .ed-find input:not([type]) { width: 140px; }
+  #lf { width: 94vw; }
+}
+/* ---------- сохранённые подключения ---------- */
+#conns { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; border-top: 1px solid #2a2a2a; padding-top: 8px; }
+#conns:empty { display: none; }
+#conns .ch { display: flex; justify-content: space-between; align-items: center; color: #aaa; }
+#conns .crow { display: flex; gap: 6px; align-items: center; }
+#conns .crow .cn { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#conns .crow .cn i { color: #777; font-style: normal; font-size: 12px; }
+#conns .crow button { padding: 5px 10px; background: #2b2b2b; }
+#conns > button:not(.link) { background: #2f4f2f; }
+#conns .hint { padding: 0; }

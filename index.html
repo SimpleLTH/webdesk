@@ -2,7 +2,10 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
 <title>webdesk</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -38,12 +41,16 @@
     </details>
     <button id="go">Подключиться</button>
     <div id="lerr"></div>
+    <div id="conns"></div>
   </form>
 </div>
 
 <div id="bar" class="hid">
   <span id="st">—</span>
   <span class="sp"></span>
+  <button id="b_kbd" class="hid" title="Экранная клавиатура и спецклавиши (или тап тремя пальцами)">⌨</button>
+  <button id="b_tmode" class="hid" title="Режим касания: тачпад (курсор двигается пальцем) или прямое касание">🖱 тачпад</button>
+  <button id="b_zoom" class="hid" title="Сбросить масштаб (щипок — увеличить)">1×</button>
   <button id="b_users" title="Кто подключён">👥 1</button>
   <button id="b_files" title="Файлы хоста: просмотр, редактор, закачка и скачивание">📁</button>
   <button id="b_edit" title="Редактор (открытые вкладки)" class="hid">📝</button>
@@ -73,5 +80,6 @@
 <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
 <script src="app.js"></script>
 <script src="tools.js"></script>
+<script src="touch.js"></script>
 </body>
 </html>
