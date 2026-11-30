@@ -981,6 +981,7 @@ function fillRes(modes) {
   sel.innerHTML = '';
   sel.classList.toggle('hid', !resModes.length);
   sel.add(new Option('под окно', 'fit'));
+  sel.add(new Option('своё…', 'custom'));
   for (const [w, h] of resModes) sel.add(new Option(`${w}×${h}`, `${w}x${h}`));
   syncRes();
 }
@@ -990,11 +991,14 @@ function syncRes() {
 }
 $('b_res').addEventListener('change', () => {
   let v = $('b_res').value;
-  if (v === 'fit') {  // самый большой режим, который влезает в окно браузера (в физических пикселях)
-    const d = window.devicePixelRatio || 1, W = window.innerWidth * d, H = window.innerHeight * d;
-    const ok = resModes.filter(([w, h]) => w <= W && h <= H);
-    const best = (ok.length ? ok : resModes.slice(0, 1)).reduce((a, b) => (b[0] * b[1] > a[0] * a[1] ? b : a));
-    v = `${best[0]}x${best[1]}`;
+  if (v === 'fit') {  // ровно размер окна в физических пикселях (сверхширокий монитор → сверхширокий стол); хост подберёт ближайший режим, если такого нет
+    const d = window.devicePixelRatio || 1;
+    v = `${Math.round(window.innerWidth * d / 2) * 2}x${Math.round(window.innerHeight * d / 2) * 2}`;
+  } else if (v === 'custom') {
+    const s = prompt('Разрешение хоста, например 3440x1440, 2560x1080, 5120x1440, 3840x2160', `${RW}x${RH}`);
+    const m = s && /^\s*(\d{3,5})\s*[x×*х]\s*(\d{3,5})\s*$/i.exec(s);
+    if (!m) { syncRes(); return; }
+    v = `${m[1]}x${m[2]}`;
   }
   sendJson({ t: 'cfg', res: v });
   focusKb();
